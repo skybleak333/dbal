@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REF: ed0fb8a6c9604fbc58d70935f9867c4f1a34341c
+  SOURCE_REF: 5b4826e76b9e708b6c8835dcfeccd660e51af563
 
 jobs:
   quality:
@@ -166,6 +166,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.SOURCE_REF }}
+          fetch-depth: 0
       - run: git rev-parse HEAD
       - uses: shivammathur/setup-php@v2
         with:
@@ -174,4 +175,35 @@ jobs:
           coverage: none
           ini-values: zend.assertions=1
       - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
-      - run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml
+      - name: Verify the PostgreSQL regression on the preceding parser
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: |
+          cp src/SQL/Parser.php /tmp/dbal-parser-patched.php
+          trap 'cp /tmp/dbal-parser-patched.php src/SQL/Parser.php' EXIT
+          git show ed0fb8a6c9604fbc58d70935f9867c4f1a34341c:src/SQL/Parser.php > src/SQL/Parser.php
+          set +e
+          vendor/bin/phpunit -c ci/github/phpunit/$DRIVER.xml tests/Functional/SQL/ParserTest.php --filter testPostgreSQLArraySubscriptWithNamedParameter --log-junit postgres-negative.xml
+          result=$?
+          set -e
+          test "$result" -ne 0
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('postgres-negative.xml').findall('.//testcase')
+          assert len(cases) == 1, len(cases)
+          assert cases[0].find('error') is not None
+          assert cases[0].find('failure') is None and cases[0].find('skipped') is None
+          assert 'SQLSTATE' in ''.join(cases[0].itertext())
+          print('Preceding shared parser: PostgreSQL nested-array parameter regression reproduced.')
+          PY
+      - name: Verify corrected PostgreSQL array parameters
+        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml tests/Functional/SQL/ParserTest.php --filter testPostgreSQLArraySubscriptWithNamedParameter --log-junit postgres-fixed.xml
+      - name: Run the full suite
+        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bracket-${{ matrix.driver }}
+          path: |
+            postgres-negative.xml
+            postgres-fixed.xml
