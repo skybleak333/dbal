@@ -188,12 +188,18 @@ jobs:
           set -e
           test "$result" -ne 0
           python3 - <<'PY'
-          import xml.etree.ElementTree as ET
+          import os, xml.etree.ElementTree as ET
           cases = ET.parse('postgres-negative.xml').findall('.//testcase')
           assert len(cases) == 1, len(cases)
           assert cases[0].find('error') is not None
           assert cases[0].find('failure') is None and cases[0].find('skipped') is None
-          assert 'SQLSTATE' in ''.join(cases[0].itertext())
+          error = cases[0].find('error')
+          text = ''.join(cases[0].itertext())
+          if os.environ['DRIVER'] == 'pgsql':
+              assert error.get('type') == 'Doctrine\\DBAL\\Exception\\SyntaxErrorException'
+              assert 'syntax error at or near ":"' in text
+          else:
+              assert 'SQLSTATE' in text
           print('Preceding shared parser: PostgreSQL nested-array parameter regression reproduced.')
           PY
       - name: Verify corrected PostgreSQL array parameters
