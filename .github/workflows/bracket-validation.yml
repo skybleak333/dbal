@@ -1,0 +1,147 @@
+name: Escaped bracket validation
+
+on:
+  push:
+    branches: [ci/bracket-validation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REF: 97df7da4bd3936a56e21adad6abe87fc180d65eb
+
+jobs:
+  quality:
+    name: Coding standards and PHPStan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - run: git rev-parse HEAD
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          ini-values: zend.assertions=1
+      - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
+      - run: vendor/bin/phpcs
+      - run: vendor/bin/phpstan analyse --memory-limit=2G
+
+  sqlite:
+    name: SQLite PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.6']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - run: git rev-parse HEAD
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_sqlite, sqlite3
+          coverage: none
+          ini-values: zend.assertions=1
+      - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
+      - run: vendor/bin/phpunit -c ci/github/phpunit/pdo_sqlite.xml
+
+  sqlserver:
+    name: SQL Server PHP ${{ matrix.php }} ${{ matrix.driver }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.6']
+        driver: [sqlsrv, pdo_sqlsrv]
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        ports: ['1433:1433']
+        env:
+          ACCEPT_EULA: 'Y'
+          SA_PASSWORD: Doctrine2018
+          MSSQL_COLLATION: Latin1_General_100_CS_AS
+        options: >-
+          --health-cmd "echo quit | /opt/mssql-tools18/bin/sqlcmd -C -S 127.0.0.1 -l 1 -U sa -P Doctrine2018"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          fetch-depth: 0
+      - run: git rev-parse HEAD
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ${{ matrix.driver }}
+          coverage: none
+          ini-values: zend.assertions=1
+          tools: pecl
+        env:
+          fail-fast: true
+      - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
+      - name: Verify the regression against the base parser
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: |
+          cp src/SQL/Parser.php /tmp/dbal-parser-patched.php
+          trap 'cp /tmp/dbal-parser-patched.php src/SQL/Parser.php' EXIT
+          git show 4d4b832fb6ce8afb18c90dc83aa36072e5570611:src/SQL/Parser.php > src/SQL/Parser.php
+          set +e
+          vendor/bin/phpunit -c ci/github/phpunit/$DRIVER.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier' --log-junit baseline.xml
+          result=$?
+          set -e
+          test "$result" -ne 0
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = ET.parse('baseline.xml').findall('.//testcase')
+          errors = [c for c in cases if c.find('error') is not None]
+          assert len(cases) == 12, len(cases)
+          assert len(errors) == 10, len(errors)
+          assert not any(c.find('failure') is not None or c.find('skipped') is not None for c in cases)
+          assert all('does not have a bound value' in ''.join(c.itertext()) for c in errors)
+          print('Base parser: 10 expected parameter-binding errors; 2 controls passed.')
+          PY
+      - name: Verify the corrected parameter binding
+        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier' --log-junit fixed.xml
+      - name: Run the full suite
+        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bracket-php-${{ matrix.php }}-${{ matrix.driver }}
+          path: |
+            baseline.xml
+            fixed.xml
+
+  postgres:
+    name: PostgreSQL ${{ matrix.driver }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [pgsql, pdo_pgsql]
+    services:
+      postgres:
+        image: postgres:17
+        ports: ['5432:5432']
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: --health-cmd pg_isready
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - run: git rev-parse HEAD
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: ${{ matrix.driver }}
+          coverage: none
+          ini-values: zend.assertions=1
+      - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
+      - run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml
