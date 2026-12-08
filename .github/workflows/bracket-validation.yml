@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_REF: 97df7da4bd3936a56e21adad6abe87fc180d65eb
+  SOURCE_REF: ed0fb8a6c9604fbc58d70935f9867c4f1a34341c
 
 jobs:
   quality:
@@ -84,6 +84,34 @@ jobs:
         env:
           fail-fast: true
       - run: composer update --no-interaction --prefer-dist --ignore-platform-req=php+
+      - name: Reproduce the independent PDO colon limitation
+        if: matrix.driver == 'pdo_sqlsrv'
+        run: |
+          php <<'PHP'
+          <?php
+          $pdo = new PDO('sqlsrv:Server=127.0.0.1;TrustServerCertificate=1', 'sa', 'Doctrine2018');
+          $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+          foreach (['column:missing]' => false, 'column]:missing' => true] as $identifier => $mustFail) {
+              $quoted = '[' . str_replace(']', ']]', $identifier) . ']';
+              try {
+                  $statement = $pdo->prepare("SELECT 'value' AS " . $quoted . " WHERE ? = 'value'");
+                  $statement->execute(['value']);
+                  if ($mustFail || $statement->fetchColumn() !== 'value') {
+                      throw new RuntimeException('Unexpected PDO-only result for ' . $identifier);
+                  }
+                  echo "PDO-only control passed.\n";
+              } catch (PDOException $e) {
+                  if (! $mustFail || ! str_contains($e->getMessage(), 'substituting the named parameters')) {
+                      throw $e;
+                  }
+                  echo "PDO-only escaped-bracket colon reproduces IMSSP.\n";
+              }
+          }
+          if (class_exists('Doctrine\\DBAL\\Connection', false)) {
+              throw new RuntimeException('The independent probe loaded DBAL.');
+          }
+          echo "Independent driver probe completed without loading DBAL.\n";
+          PHP
       - name: Verify the regression against the base parser
         env:
           DRIVER: ${{ matrix.driver }}
@@ -92,22 +120,24 @@ jobs:
           trap 'cp /tmp/dbal-parser-patched.php src/SQL/Parser.php' EXIT
           git show 4d4b832fb6ce8afb18c90dc83aa36072e5570611:src/SQL/Parser.php > src/SQL/Parser.php
           set +e
-          vendor/bin/phpunit -c ci/github/phpunit/$DRIVER.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier' --log-junit baseline.xml
+          vendor/bin/phpunit -c ci/github/phpunit/$DRIVER.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier|testColonAfterClosingBracketInQuotedIdentifier' --log-junit baseline.xml
           result=$?
           set -e
           test "$result" -ne 0
           python3 - <<'PY'
-          import xml.etree.ElementTree as ET
+          import os, xml.etree.ElementTree as ET
           cases = ET.parse('baseline.xml').findall('.//testcase')
           errors = [c for c in cases if c.find('error') is not None]
-          assert len(cases) == 12, len(cases)
-          assert len(errors) == 10, len(errors)
-          assert not any(c.find('failure') is not None or c.find('skipped') is not None for c in cases)
+          pdo = os.environ['DRIVER'] == 'pdo_sqlsrv'
+          assert len(cases) == 13, len(cases)
+          assert len(errors) == (10 if pdo else 11), len(errors)
+          assert sum(c.find('skipped') is not None for c in cases) == (1 if pdo else 0)
+          assert not any(c.find('failure') is not None for c in cases)
           assert all('does not have a bound value' in ''.join(c.itertext()) for c in errors)
-          print('Base parser: 10 expected parameter-binding errors; 2 controls passed.')
+          print(f'Base parser: {len(errors)} expected parameter-binding errors; 2 controls passed.')
           PY
       - name: Verify the corrected parameter binding
-        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier' --log-junit fixed.xml
+        run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml tests/Functional/SQL/ParserTest.php --filter 'test(Named|Array)ParameterWithQuotedIdentifier|testColonAfterClosingBracketInQuotedIdentifier' --log-junit fixed.xml
       - name: Run the full suite
         run: vendor/bin/phpunit -c ci/github/phpunit/${{ matrix.driver }}.xml
       - uses: actions/upload-artifact@v7
