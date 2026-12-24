@@ -9,6 +9,8 @@ use Doctrine\DBAL\Platforms\PostgreSQL120Platform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Schema\Column;
 use Doctrine\DBAL\Schema\Exception\TableDoesNotExist;
+use Doctrine\DBAL\Schema\ForeignKeyConstraint;
+use Doctrine\DBAL\Schema\ForeignKeyConstraint\ReferentialAction;
 use Doctrine\DBAL\Schema\Index;
 use Doctrine\DBAL\Schema\Index\IndexType;
 use Doctrine\DBAL\Schema\Name\UnqualifiedName;
@@ -24,6 +26,7 @@ use Doctrine\DBAL\Types\TextType;
 use Doctrine\DBAL\Types\Type;
 use Doctrine\DBAL\Types\Types;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 
 use function sprintf;
 use function version_compare;
@@ -713,6 +716,48 @@ SQL;
         $this->assertUnqualifiedNameEquals(
             UnqualifiedName::unquoted('id'),
             $beforeColumn->getObjectName(),
+        );
+    }
+
+    #[TestWith(['SET NULL', ReferentialAction::SET_NULL])]
+    #[TestWith(['SET DEFAULT', ReferentialAction::SET_DEFAULT])]
+    public function testIntrospectForeignKeyWithDeleteActionOnSomeColumns(
+        string $actionSQL,
+        ReferentialAction $action,
+    ): void {
+        if (version_compare($this->connection->getServerVersion(), '15.0', '<')) {
+            self::markTestSkipped('Prior to PostgreSQL 15, the action applies to all referencing columns.');
+        }
+
+        $this->dropTableIfExists('posts');
+        $this->dropTableIfExists('authors');
+
+        $this->connection->executeStatement(
+            'CREATE TABLE authors (tenant_id INT, id INT, PRIMARY KEY (tenant_id, id))',
+        );
+
+        $this->connection->executeStatement(sprintf(
+            <<<'SQL'
+            CREATE TABLE posts (
+                tenant_id INT NOT NULL,
+                author_id INT,
+                CONSTRAINT fk_author FOREIGN KEY (tenant_id, author_id)
+                    REFERENCES authors (tenant_id, id) ON DELETE %s (author_id)
+            )
+            SQL,
+            $actionSQL,
+        ));
+
+        $this->assertForeignKeyConstraintEquals(
+            ForeignKeyConstraint::editor()
+                ->setUnquotedName('fk_author')
+                ->setUnquotedReferencingColumnNames('tenant_id', 'author_id')
+                ->setUnquotedReferencedTableName('authors')
+                ->setUnquotedReferencedColumnNames('tenant_id', 'id')
+                ->setOnDeleteAction($action)
+                ->create(),
+            $this->schemaManager->introspectTable('posts')
+                ->getForeignKey('fk_author'),
         );
     }
 
