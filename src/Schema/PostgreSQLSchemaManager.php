@@ -20,6 +20,7 @@ use function func_num_args;
 use function implode;
 use function is_string;
 use function preg_match;
+use function preg_replace;
 use function sprintf;
 use function str_contains;
 use function str_replace;
@@ -121,7 +122,11 @@ SQL,
             $onDelete = $match[1];
         }
 
-        $result = preg_match('/FOREIGN KEY \((.+)\) REFERENCES (.+)\((.+)\)/', $tableForeignKey['condef'], $values);
+        // As of PostgreSQL 15, the SET NULL and SET DEFAULT actions may be followed by a list of columns.
+        $definition = preg_replace('/(ON DELETE SET (?:NULL|DEFAULT)) \(.+\)/', '$1', $tableForeignKey['condef']);
+        assert($definition !== null);
+
+        $result = preg_match('/FOREIGN KEY \((.+)\) REFERENCES (.+)\((.+)\)/', $definition, $values);
         assert($result === 1);
 
         // PostgreSQL returns identifiers that are keywords with quotes, we need them later, don't get
