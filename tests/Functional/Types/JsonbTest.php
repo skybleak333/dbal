@@ -14,17 +14,7 @@ class JsonbTest extends FunctionalTestCase
 {
     public function testJsonbColumnIntrospection(): void
     {
-        $table = Table::editor()
-            ->setUnquotedName('test_jsonb')
-            ->setColumns(
-                Column::editor()
-                    ->setUnquotedName('v')
-                    ->setTypeName(Types::JSONB)
-                    ->create(),
-            )
-            ->create();
-
-        $this->dropAndCreateTable($table);
+        $table = $this->createTableWithJsonbColumn();
 
         $schemaManager = $this->connection->createSchemaManager();
         $comparator    = $schemaManager->createComparator();
@@ -40,5 +30,32 @@ class JsonbTest extends FunctionalTestCase
             $comparator,
             $table,
         )->isEmpty());
+    }
+
+    public function testJsonbColumnIntrospectionByTableName(): void
+    {
+        $table = $this->createTableWithJsonbColumn();
+
+        $schemaManager     = $this->connection->createSchemaManager();
+        $introspectedTable = $schemaManager->introspectTableByUnquotedName('test_jsonb');
+
+        self::assertTrue($schemaManager->createComparator()->compareTables($introspectedTable, $table)->isEmpty());
+    }
+
+    private function createTableWithJsonbColumn(): Table
+    {
+        $table = Table::editor()
+            ->setUnquotedName('test_jsonb')
+            ->setColumns(
+                Column::editor()
+                    ->setUnquotedName('v')
+                    ->setTypeName(Types::JSONB)
+                    ->create(),
+            )
+            ->create();
+
+        $this->dropAndCreateTable($table);
+
+        return $table;
     }
 }
