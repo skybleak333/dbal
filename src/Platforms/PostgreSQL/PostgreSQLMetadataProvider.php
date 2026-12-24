@@ -24,6 +24,7 @@ use Doctrine\DBAL\Schema\Metadata\TableMetadataRow;
 use Doctrine\DBAL\Schema\Metadata\UniqueConstraintColumnMetadataRow;
 use Doctrine\DBAL\Schema\Metadata\ViewMetadataRow;
 use Doctrine\DBAL\Types\Exception\TypesException;
+use Doctrine\DBAL\Types\Types;
 
 use function assert;
 use function count;
@@ -244,9 +245,13 @@ final readonly class PostgreSQLMetadataProvider implements MetadataProvider
             $completeType = $domainCompleteType;
         }
 
-        $editor->setTypeName(
-            $this->platform->getDoctrineTypeMapping($typeName),
-        );
+        $doctrineTypeName = $this->platform->getDoctrineTypeMapping($typeName);
+
+        if ($typeName === 'jsonb' && $doctrineTypeName === Types::JSON) {
+            $doctrineTypeName = Types::JSONB;
+        }
+
+        $editor->setTypeName($doctrineTypeName);
 
         switch ($typeName) {
             case 'bpchar':
